@@ -21,20 +21,22 @@ jobs:
           use-public-rspm: true
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
+          cache-version: 2
+          # Plain names only: with an "any::" prefix, shinyapps.io can't tell where to download them
           packages: |
-            any::tidyverse
-            any::hoopR
-            any::stringdist
-            any::knitr
-            any::shiny
-            any::shinyWidgets
-            any::shinydashboard
-            any::glue
-            any::gt
-            any::scales
-            any::rsconnect
-            any::cpp11
-            any::progress
+            tidyverse
+            hoopR
+            stringdist
+            knitr
+            shiny
+            shinyWidgets
+            shinydashboard
+            glue
+            gt
+            scales
+            rsconnect
+            cpp11
+            progress
       - name: Refresh data and redeploy
         env:
           SHINYAPPS_TOKEN: ${{ secrets.SHINYAPPS_TOKEN }}

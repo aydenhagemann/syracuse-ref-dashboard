@@ -38,6 +38,15 @@ stopifnot("Packages are still labeled RSPM" = packageDescription("shiny")$Reposi
 if (Sys.getenv("SHINYAPPS_TOKEN") == "") stop("Add the SHINYAPPS_TOKEN and SHINYAPPS_SECRET secrets in the repo settings.")
 account <- "lcthev-ayden-hagemann"
 rsconnect::setAccountInfo(account, Sys.getenv("SHINYAPPS_TOKEN"), Sys.getenv("SHINYAPPS_SECRET"))
+
+# shinyapps.io needs a web address for every package, so check before uploading
+deps <- rsconnect::appDependencies(APP_DIR, appFiles = "ALL_REFS_DASHBOARD.R")
+bad <- deps[!grepl("^https?://", deps$Repository), c("Package", "Source", "Repository")]
+if (nrow(bad) > 0) {
+  print(bad)
+  stop("These packages have no download address, so the app was not deployed.")
+}
+
 rsconnect::deployApp(
   appDir = APP_DIR,
   appPrimaryDoc = "ALL_REFS_DASHBOARD.R",
