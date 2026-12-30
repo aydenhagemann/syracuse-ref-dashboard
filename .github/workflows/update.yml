@@ -33,6 +33,8 @@ jobs:
             any::gt
             any::scales
             any::rsconnect
+            any::cpp11
+            any::progress
       - name: Refresh data and redeploy
         env:
           SHINYAPPS_TOKEN: ${{ secrets.SHINYAPPS_TOKEN }}
