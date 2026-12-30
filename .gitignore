@@ -1,0 +1,6 @@
+.DS_Store
+.R*
+rsconnect/
+ref_season_cache/ref_games_2027.csv
+Ref Dashboard/ref_season_roles.csv
+Ref Dashboard/ref_syr_games.csv

@@ -1,0 +1,220 @@
+---
+title: "Syracuse Referee Dashboard: data pipeline (2013-14 to now)"
+author: "Syracuse MBB Analytics"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+Run top to bottom to refresh the dashboard. The first run pulls every season since 2013-14.
+After that, finished seasons load from `ref_season_cache` and only the current season is re-pulled.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+# === CHANGE THESE IF THE FOLDER MOVES OR A NEW SEASON STARTS ===
+PROJECT_DIR    <- "/Users/aydenhagemann/Desktop/'26-'27 Basketball Intern"
+CURRENT_SEASON <- 2027   # 2026-27
+FIRST_SEASON   <- 2014   # 2013-14: earliest season with consistent foul labels
+# ===============================================================
+
+APP_DIR   <- file.path(PROJECT_DIR, "Ref Dashboard")
+CACHE_DIR <- file.path(PROJECT_DIR, "ref_season_cache")
+dir.create(CACHE_DIR, showWarnings = FALSE)
+options(timeout = 900)
+```
+
+## Step 1: Load Libraries
+
+```{r load-libraries}
+library(tidyverse)
+library(hoopR)
+library(stringdist)
+```
+
+## Step 2: Name Fixes
+
+```{r aliases}
+ref_aliases <- tribble(
+  ~alias,                  ~canonical,
+  "Doug Sermons",          "Doug Sirmons",
+  "Doug Simons",           "Doug Sirmons",
+  "Steve Devine",          "Stephen Divine",
+  "Steve Divine",          "Stephen Divine",
+  "Shawn Seals",           "Shaun Seals",
+  "Todd Van Sossan",       "Todd Von Sossan",
+  "Ray Natili",            "Ray Natali",
+  "Leon Sandiford",        "Leon Stanford",
+  "Leon Saniford",         "Leon Stanford",
+  "Mike Seyphers",         "Mike Scyphers",
+  "Mike Palan",            "Mike Paulu",
+  "Mike Palua",            "Mike Paulu",
+  "Bobby Bissant III",     "Bobby Bissant",
+  "John Cahill Jr.",       "John Cahill",
+  "K.B. Burdett Jr.",      "K.B. Burdett",
+  "Robert Riley Jr.",      "Robert Riley",
+  "William Covington",     "Bill Covington Jr.",
+  "Edward Corbett",        "Ed Corbett Jr.",
+  "Jeff Anderson",         "Jeffrey Anderson",
+  "Zelton Sneed",          "Zelton Steed",
+  "Keith Fogelman",        "Keith Fogleman",
+  "Kellen Milliner",       "Kellen Miliner",
+  "Luis Vasquez",          "Luis Vazquez",
+  "Mark Shnur",            "Mark Schnur",
+  "Nate Melson",           "Nate Nelson",
+  "Nathan Ferrell",        "Nathan Farrell",
+  "Paul Scelz",            "Paul Szelc",
+  "Ross Collins",          "Ross Cullins",
+  "Sean Hall",             "Sean Hull",
+  "Tim Cormer",            "Tim Comer",
+  "Toby Dolittle",         "Toby Doolittle",
+  "Vasilli Malios",        "Vasilli Mallios",
+  "Glenn Truitt",          "Glenn Tuitt",
+  "Jason Albanza",         "Jason Alabanza"
+)
+
+roles <- c("Crew.Chief", "Referee", "Umpire")
+foul_cols <- c("personal_foul", "shooting_foul", "offensive_foul", "non_shooting_foul", "technical_foul")
+```
+
+## Step 3: Functions
+
+ESPN lists each crew in order, which we read as crew chief, referee, umpire.
+Every foul in a game counts for all three refs, because the data doesn't say who made the call.
+
+```{r functions}
+load_officials <- function(season) {
+  f <- tempfile(fileext = ".rds")
+  download.file(paste0(
+    "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/",
+    "espn_mens_college_basketball_officials/officials_", season, ".rds"
+  ), f, mode = "wb", quiet = TRUE)
+  as_tibble(readRDS(f))
+}
+
+# One row per ref per game (three-person crews only)
+clean_crews <- function(officials) {
+  officials %>%
+    distinct(game_id, official_order, .keep_all = TRUE) %>%
+    group_by(game_id) %>%
+    filter(n() == 3) %>%
+    arrange(official_order, .by_group = TRUE) %>%
+    mutate(role = roles[row_number()]) %>%
+    ungroup() %>%
+    transmute(game_id = as.numeric(game_id), role, Official = str_squish(official_display_name)) %>%
+    filter(str_detect(Official, "\\s")) %>%
+    distinct(game_id, Official, .keep_all = TRUE)
+}
+
+# One row per game: foul totals, plus the result from Syracuse's side (ESPN team id 183)
+summarise_games <- function(pbp) {
+  pbp %>%
+    as_tibble() %>%
+    mutate(game_id = as.numeric(game_id)) %>%
+    arrange(game_id, game_play_number) %>%
+    group_by(game_id) %>%
+    mutate(next_type = lead(type_text), next_team = lead(team_id)) %>%
+    ungroup() %>%
+    mutate(
+      pf  = coalesce(type_text == "PersonalFoul", FALSE),
+      sh  = pf & coalesce(next_type == "MadeFreeThrow", FALSE),
+      off = pf & coalesce(str_detect(next_type, "Turnover") & team_id == next_team, FALSE)
+    ) %>%
+    group_by(game_id) %>%
+    summarise(
+      personal_foul = sum(pf), shooting_foul = sum(sh), offensive_foul = sum(off),
+      non_shooting_foul = sum(pf & !sh & !off),
+      technical_foul = sum(type_text == "Technical Foul", na.rm = TRUE),
+      home_id = first(home_team_id), away_id = first(away_team_id),
+      home_sc = max(home_score, na.rm = TRUE), away_sc = max(away_score, na.rm = TRUE),
+      syr_fouls = sum(pf & team_id == 183, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      is_syr = home_id == 183 | away_id == 183,
+      syr_win = if_else(home_id == 183, home_sc > away_sc, away_sc > home_sc),
+      opp_fouls = personal_foul - syr_fouls
+    ) %>%
+    filter(personal_foul >= 10)   # fewer than 10 recorded fouls = incomplete play-by-play
+}
+
+get_season <- function(season) {
+  cache <- file.path(CACHE_DIR, paste0("ref_games_", season, ".csv"))
+  if (season < CURRENT_SEASON && file.exists(cache)) {
+    cat(season, "loaded from cache\n")
+    return(read_csv(cache, show_col_types = FALSE))
+  }
+  games <- summarise_games(hoopR::load_mbb_pbp(seasons = season))
+  out <- clean_crews(load_officials(season)) %>%
+    inner_join(games, by = "game_id") %>%
+    mutate(season = season)
+  write_csv(out, cache)
+  cat(season, "pulled:", n_distinct(out$game_id), "games,", n_distinct(out$Official), "refs,",
+      n_distinct(out$game_id[out$is_syr]), "Syracuse games\n")
+  out
+}
+```
+
+## Step 4: Pull the Seasons
+
+The first run is the slow one. If it stops partway, run this chunk again and it picks up where it left off.
+
+```{r pull}
+ref_games <- map(FIRST_SEASON:CURRENT_SEASON, get_season) %>%
+  list_rbind() %>%
+  left_join(ref_aliases, by = c("Official" = "alias")) %>%
+  mutate(Official = coalesce(canonical, Official)) %>%
+  select(-canonical)
+```
+
+## Step 5: Check for Duplicate Names
+
+If two spellings are the same person, add them to the table in Step 2 and rerun from there.
+Nothing has to be downloaded again except the current season.
+
+```{r check-dupes}
+ref_names_vec <- unique(ref_games$Official)
+d <- stringdistmatrix(ref_names_vec, ref_names_vec, method = "jw")
+hits <- which(d > 0 & d < 0.06 & upper.tri(d), arr.ind = TRUE)
+tibble(a = ref_names_vec[hits[, 1]], b = ref_names_vec[hits[, 2]], dist = d[hits]) %>%
+  arrange(dist) %>%
+  print(n = 60)
+```
+
+## Step 6: Save the Dashboard Files
+
+```{r save}
+ref_games %>%
+  group_by(season, Official, role) %>%
+  summarise(games = n(), across(all_of(foul_cols), sum), .groups = "drop") %>%
+  write_csv(file.path(APP_DIR, "ref_season_roles.csv"))
+
+ref_games %>%
+  filter(is_syr) %>%
+  select(season, game_id, Official, role, syr_win, syr_fouls, opp_fouls) %>%
+  write_csv(file.path(APP_DIR, "ref_syr_games.csv"))
+
+ref_games %>%
+  group_by(season) %>%
+  summarise(games = n_distinct(game_id), refs = n_distinct(Official),
+            syr_games = n_distinct(game_id[is_syr]),
+            fouls_per_game = round(mean(personal_foul), 1)) %>%
+  print(n = Inf)
+```
+
+## Step 7: Launch the Dashboard
+
+```{r launch, eval=FALSE}
+shiny::runApp(file.path(APP_DIR, "ALL_REFS_DASHBOARD.R"))
+```
+
+## Step 8: Update the Live Link
+
+```{r deploy, eval=FALSE}
+rsconnect::deployApp(
+  appDir = APP_DIR,
+  appPrimaryDoc = "ALL_REFS_DASHBOARD.R",
+  appFiles = c("ALL_REFS_DASHBOARD.R", "ref_season_roles.csv", "ref_syr_games.csv",
+               file.path("www", list.files(file.path(APP_DIR, "www")))),
+  appName = "syracuse-ref-dashboard"
+)
+```
