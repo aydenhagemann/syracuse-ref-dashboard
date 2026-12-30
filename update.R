@@ -19,6 +19,22 @@ stopifnot(
   "No Syracuse games found" = nrow(syr_games) > 0
 )
 
+# GitHub installs packages from a mirror that labels them "RSPM", which shinyapps.io can't resolve.
+# Relabel them as CRAN (same packages, same versions) so it knows where to download them.
+options(repos = c(CRAN = "https://cloud.r-project.org"))
+for (pkg_dir in list.dirs(.libPaths(), recursive = FALSE)) {
+  desc_file <- file.path(pkg_dir, "DESCRIPTION")
+  meta_file <- file.path(pkg_dir, "Meta", "package.rds")
+  if (!file.exists(desc_file) || !file.exists(meta_file)) next
+  meta <- readRDS(meta_file)
+  if (!identical(unname(meta$DESCRIPTION["Repository"]), "RSPM")) next
+  meta$DESCRIPTION["Repository"] <- "CRAN"
+  saveRDS(meta, meta_file)
+  desc <- readLines(desc_file, warn = FALSE)
+  writeLines(sub("^Repository: RSPM$", "Repository: CRAN", desc), desc_file)
+}
+stopifnot("Packages are still labeled RSPM" = packageDescription("shiny")$Repository == "CRAN")
+
 if (Sys.getenv("SHINYAPPS_TOKEN") == "") stop("Add the SHINYAPPS_TOKEN and SHINYAPPS_SECRET secrets in the repo settings.")
 account <- "lcthev-ayden-hagemann"
 rsconnect::setAccountInfo(account, Sys.getenv("SHINYAPPS_TOKEN"), Sys.getenv("SHINYAPPS_SECRET"))
