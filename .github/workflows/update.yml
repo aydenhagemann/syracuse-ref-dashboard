@@ -3,6 +3,7 @@ name: Update ref dashboard
 on:
   schedule:
     - cron: "17 14 * 11,12,1-4 *"   # 9:17 AM Eastern (10:17 in daylight time), November through April
+    - cron: "43 16 * 11,12,1-4 *"   # 11:43 AM Eastern backup, since GitHub sometimes skips a scheduled run
   workflow_dispatch:                # "Run workflow" button for a manual update
 
 permissions:
